@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  contracts:
+    name: Contracts (Foundry)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v5
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.5.1
+      - run: forge install foundry-rs/forge-std@v1.9.7 OpenZeppelin/openzeppelin-contracts@v5.4.0 --no-git
+      - run: forge fmt --check
+      - run: forge test -vv
+
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.6-alpine
+        env:
+          POSTGRES_USER: sto
+          POSTGRES_PASSWORD: sto
+          POSTGRES_DB: sto_ledger
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sto -d sto_ledger"
+          --health-interval 2s
+          --health-retries 30
+    env:
+      STO_TEST_DATABASE_URL: postgres://sto:sto@127.0.0.1:5432/sto_ledger?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test ./...
+
+  console:
+    name: Console (web)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  local-network:
+    name: Besu QBFT end to end
+    runs-on: ubuntu-latest
+    needs: [contracts, go]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      # The Foundry and Besu images run as their own users and write into the checkout.
+      - run: chmod -R a+rwX .
+      - run: make network
+      - run: make deploy
+      - run: make demo
+      - name: Index the demo into the ledger
+        run: go run ./cmd/ledger -once
+      - name: Requests through the API
+        run: |
+          go build -o bin/ledger ./cmd/ledger
+          ./bin/ledger -web "" > ledger.log 2>&1 &
+          echo $! > ledger.pid
+          ./scripts/request-smoke.sh
+          kill "$(cat ledger.pid)"
+      - name: Ledger matches the chain
+        run: go run ./cmd/ledgerctl reconcile
+      - name: Reconciliation catches a corrupted ledger
+        run: |
+          go run ./cmd/ledgerctl break
+          if go run ./cmd/ledgerctl reconcile; then echo "corruption was not detected"; exit 1; fi
+      - name: Rebuild from the chain clears it
+        run: go run ./cmd/ledgerctl rebuild -reason "CI check"
+      - name: Bindings match the contracts
+        run: ./scripts/bindings.sh && git diff --exit-code internal/contracts
+      - name: Logs
+        if: failure()
+        run: |
+          cat ledger.log || true
+          docker compose logs --tail 200

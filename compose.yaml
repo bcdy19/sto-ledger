@@ -1,0 +1,120 @@
+# Local permissioned network: four QBFT validators (tolerates one faulty node).
+# `make network` generates the genesis and keys first; see scripts/network-init.sh.
+
+x-besu: &besu
+  image: hyperledger/besu:25.11.0
+  env_file: network/generated/besu.env
+  restart: unless-stopped
+  command:
+    - --data-path=/data
+    - --genesis-file=/config/genesis.json
+    - --node-private-key-file=/keys/key
+    - --p2p-port=30303
+    # Gas is free on a permissioned network; access is controlled by the token's roles instead.
+    - --min-gas-price=0
+    - --revert-reason-enabled=true
+    - --rpc-http-enabled=true
+    - --rpc-http-host=0.0.0.0
+    - --rpc-http-port=8545
+    - --rpc-http-api=ETH,NET,WEB3,QBFT,TXPOOL
+    - --rpc-http-cors-origins=*
+    - --host-allowlist=*
+    - --logging=WARN
+
+services:
+  besu-1:
+    <<: *besu
+    volumes:
+      - ./network/generated/genesis.json:/config/genesis.json:ro
+      - ./network/generated/node1:/keys:ro
+      - besu-1:/data
+    networks: { chain: { ipv4_address: 10.36.43.11 } }
+    environment:
+      BESU_OPTS: -Xmx768m
+      BESU_P2P_HOST: 10.36.43.11
+    # Only the first node is reachable from the host.
+    ports:
+      - 127.0.0.1:8645:8545
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8545' || exit 1"]
+      interval: 3s
+      retries: 40
+
+  besu-2:
+    <<: *besu
+    volumes:
+      - ./network/generated/genesis.json:/config/genesis.json:ro
+      - ./network/generated/node2:/keys:ro
+      - besu-2:/data
+    networks: { chain: { ipv4_address: 10.36.43.12 } }
+    environment:
+      BESU_OPTS: -Xmx768m
+      BESU_P2P_HOST: 10.36.43.12
+
+  besu-3:
+    <<: *besu
+    volumes:
+      - ./network/generated/genesis.json:/config/genesis.json:ro
+      - ./network/generated/node3:/keys:ro
+      - besu-3:/data
+    networks: { chain: { ipv4_address: 10.36.43.13 } }
+    environment:
+      BESU_OPTS: -Xmx768m
+      BESU_P2P_HOST: 10.36.43.13
+
+  besu-4:
+    <<: *besu
+    volumes:
+      - ./network/generated/genesis.json:/config/genesis.json:ro
+      - ./network/generated/node4:/keys:ro
+      - besu-4:/data
+    networks: { chain: { ipv4_address: 10.36.43.14 } }
+    environment:
+      BESU_OPTS: -Xmx768m
+      BESU_P2P_HOST: 10.36.43.14
+
+  # Off-chain ledger built by the indexer (cmd/ledger).
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_USER: sto
+      POSTGRES_PASSWORD: sto
+      POSTGRES_DB: sto_ledger
+    ports:
+      - 127.0.0.1:54339:5432
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sto -d sto_ledger"]
+      interval: 2s
+      retries: 30
+
+  # Foundry without a host install: `docker compose run --rm forge test`
+  forge:
+    image: ghcr.io/foundry-rs/foundry:v1.5.1
+    profiles: ["tools"]
+    working_dir: /work/contracts
+    volumes:
+      - .:/work
+    networks: [chain]
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        [ -d lib/forge-std ] || forge install foundry-rs/forge-std@v1.9.7 --no-git;
+        [ -d lib/openzeppelin-contracts ] || forge install OpenZeppelin/openzeppelin-contracts@v5.4.0 --no-git;
+        exec forge "$$@"
+      - forge
+
+networks:
+  chain:
+    ipam:
+      config:
+        - subnet: 10.36.43.0/24
+
+volumes:
+  postgres:
+  besu-1:
+  besu-2:
+  besu-3:
+  besu-4:

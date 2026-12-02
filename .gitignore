@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+contracts/out/
+contracts/cache/
+contracts/lib/
+contracts/broadcast/
+/bin/
+network/generated/
+# Local chain deployments change on every reset; testnet ones are committed.
+deployments/3643.json
